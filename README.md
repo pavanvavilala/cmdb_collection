@@ -1,0 +1,2 @@
+# cmdb_collection
+CNIS/Non-CNIS_INVENTORY COLLECTION

@@ -1,0 +1,379 @@
+###############################################################################
+# CMDB COLLECTION PLAYBOOK – ENTERPRISE FINAL VERSION
+#
+# FEATURES
+# --------
+# ✔ Timestamp-based execution folders
+# ✔ Enterprise-ready CMDB JSON generation
+# ✔ CPU / Memory collection
+# ✔ Storage slot utilization
+# ✔ SATA / SAS counting
+# ✔ NetworkCard / HBACard count
+# ✔ Internal / NMNET / CORENET mapping
+# ✔ Stable localhost execution context
+#
+# NETWORK MAPPING
+# ---------------
+# InternalIP -> ccd_int
+# NMNETIP   -> data_oam
+# CORENETIP -> data_trf
+#
+# EXECUTION
+# ---------
+# ansible-playbook -b -i inventory/slist \
+# playbooks/cmdb_collection_Serial_FINAL.yml
+###############################################################################
+ 
+###############################################################################
+# PLAY 1: INITIALIZE EXECUTION CONTEXT
+###############################################################################
+- name: Initialize CMDB execution context
+  hosts: localhost
+  gather_facts: false
+ 
+  tasks:
+ 
+    - name: Generate CMDB execution ID
+      set_fact:
+        cmdb_exec_id: "{{ lookup('pipe', 'date +%F_%H-%M-%S') }}"
+ 
+    - name: Ensure raw base directory exists
+      file:
+        path: "{{ playbook_dir }}/../raw"
+        state: directory
+        mode: "0755"
+ 
+    - name: Ensure execution-specific raw directory exists
+      file:
+        path: "{{ playbook_dir }}/../raw/{{ cmdb_exec_id }}"
+        state: directory
+        mode: "0755"
+ 
+###############################################################################
+# PLAY 2: COLLECT NODE DATA
+###############################################################################
+- name: Collect CMDB data from all nodes
+  hosts: all
+  become: yes
+  gather_facts: yes
+ 
+  vars:
+ 
+    ###########################################################################
+    # INTERFACE MAPPING
+    ###########################################################################
+    internal_iface: "ccd_int"
+    nmnet_iface: "data_oam"
+    corenet_iface: "data_trf"
+ 
+    ###########################################################################
+    # OUTPUT DIRECTORY
+    ###########################################################################
+    output_dir: "{{ playbook_dir }}/../raw/{{ hostvars['localhost'].cmdb_exec_id }}"
+ 
+  tasks:
+ 
+    ###########################################################################
+    # HOSTNAME
+    ###########################################################################
+    - name: Set HostName
+      set_fact:
+        HostName: "{{ ansible_facts.hostname }}"
+ 
+    ###########################################################################
+    # SERVER ROLE
+    ###########################################################################
+    - name: Determine Server Role
+      set_fact:
+        ServerRole: >-
+          {{
+            'master' if 'mn' in HostName
+            else 'worker' if 'wn' in HostName
+            else 'unknown'
+          }}
+ 
+    ###########################################################################
+    # OS DETAILS
+    ###########################################################################
+    - name: Set OS facts
+      set_fact:
+        OSType: "{{ ansible_facts.distribution | default('') }}"
+        OSVersion: "{{ ansible_facts.distribution_version | default('') }}"
+ 
+    ###########################################################################
+    # HARDWARE DETAILS
+    ###########################################################################
+    - name: Get Server Model
+      command: dmidecode -s system-product-name
+      register: server_model_raw
+      changed_when: false
+      failed_when: false
+ 
+    - name: Get Compute Serial Number
+      command: dmidecode -s system-serial-number
+      register: compute_serial_raw
+      changed_when: false
+      failed_when: false
+ 
+    - name: Get Physical Serial Number
+      command: dmidecode -s chassis-serial-number
+      register: physical_serial_raw
+      changed_when: false
+      failed_when: false
+ 
+    - name: Set hardware facts
+      set_fact:
+        ServerModel: "{{ server_model_raw.stdout | trim | default('') }}"
+        ComputeSerialNumber: "{{ compute_serial_raw.stdout | trim | default('') }}"
+        PhysicalSerialNumber: "{{ physical_serial_raw.stdout | trim | default('') }}"
+ 
+    ###########################################################################
+    # BIOS / FIRMWARE
+    ###########################################################################
+    - name: Get BIOS Version
+      shell: |
+        dmidecode --type bios 2>/dev/null \
+        | awk -F': ' '/^[[:space:]]*BIOS Revision:/ {print $2; exit}'
+      register: bios_raw
+      changed_when: false
+      failed_when: false
+ 
+    - name: Get Firmware Version
+      shell: |
+        dmidecode --type bios 2>/dev/null \
+        | awk -F': ' '/^[[:space:]]*Firmware Revision:/ {print $2; exit}'
+      register: fw_raw
+      changed_when: false
+      failed_when: false
+ 
+    - name: Set BIOS / Firmware facts
+      set_fact:
+        BIOSVersion: "{{ bios_raw.stdout | trim | default('') }}"
+        FWVersion: "{{ fw_raw.stdout | trim | default('') }}"
+ 
+    ###########################################################################
+    # NETWORK DETAILS
+    ###########################################################################
+    - name: Get Internal IP
+      shell: |
+        ip -o -4 addr show dev "{{ internal_iface }}" 2>/dev/null \
+        | awk '{print $4}' | cut -d/ -f1
+      register: internal_raw
+      changed_when: false
+      failed_when: false
+ 
+    - name: Get NMNET IP
+      shell: |
+        ip -o -4 addr show dev "{{ nmnet_iface }}" 2>/dev/null \
+        | awk '{print $4}' | cut -d/ -f1
+      register: nmnet_raw
+      changed_when: false
+      failed_when: false
+ 
+    - name: Get CORENET IP
+      shell: |
+        ip -o -4 addr show dev "{{ corenet_iface }}" 2>/dev/null \
+        | awk '{print $4}' | cut -d/ -f1
+      register: corenet_raw
+      changed_when: false
+      failed_when: false
+ 
+    - name: Set network facts
+      set_fact:
+        InternalIP: "{{ internal_raw.stdout_lines | join(',') }}"
+        NMNETIP: "{{ nmnet_raw.stdout_lines | join(',') }}"
+        CORENETIP: "{{ corenet_raw.stdout_lines | join(',') }}"
+ 
+    ###########################################################################
+    # ILO / IDRAC
+    ###########################################################################
+    - name: Get ILO / iDRAC IP
+      shell: |
+        ipmitool lan print 1 2>/dev/null \
+        | awk -F': ' '/IP Address[ ]*:/{print $2; exit}'
+      register: ilo_raw
+      changed_when: false
+      failed_when: false
+ 
+    - name: Set ILOIP
+      set_fact:
+        ILOIP: "{{ ilo_raw.stdout | trim | default('') }}"
+ 
+    ###########################################################################
+    # CPU DETAILS
+    ###########################################################################
+    - name: Get CPU count
+      command: nproc
+      register: cpu_raw
+      changed_when: false
+      failed_when: false
+ 
+    - name: Set CPU facts
+      set_fact:
+        CPU: "{{ cpu_raw.stdout | trim | default('') }}"
+ 
+    ###########################################################################
+    # MEMORY DETAILS
+    ###########################################################################
+    - name: Get Memory in GB
+      shell: |
+        free -g | awk '/Mem:/ {print $2}'
+      register: mem_raw
+      changed_when: false
+      failed_when: false
+ 
+    - name: Set Memory facts
+      set_fact:
+        Memory: "{{ mem_raw.stdout | trim | default('') }} GB"
+ 
+    ###########################################################################
+    # STORAGE DETAILS
+    ###########################################################################
+    - name: Get real physical disks only
+      shell: |
+        lsblk -d -n -o NAME,TRAN | grep -Ev '^(nbd|rbd)'
+      register: disk_raw
+      changed_when: false
+      failed_when: false
+ 
+    - name: Set SlotsUsed
+      set_fact:
+        SlotsUsed: "{{ disk_raw.stdout_lines | length }}"
+ 
+    - name: Set StorageSATA
+      set_fact:
+        StorageSATA: >-
+          {{
+            disk_raw.stdout_lines
+            | select('search', 'sata')
+            | list
+            | length
+          }}
+ 
+    - name: Set StorageSAS
+      set_fact:
+        StorageSAS: >-
+          {{
+            disk_raw.stdout_lines
+            | select('search', 'sas')
+            | list
+            | length
+          }}
+ 
+    ###########################################################################
+    # SLOTS AVAILABLE
+    ###########################################################################
+    - name: Set SlotsAvailable blank placeholder
+      set_fact:
+        SlotsAvailable: ""
+ 
+    ###########################################################################
+    # NETWORK CARD COUNT
+    ###########################################################################
+    - name: Get NetworkCard count
+      shell: |
+        lspci | grep -iE 'ethernet|network' | wc -l
+      register: nic_raw
+      changed_when: false
+      failed_when: false
+ 
+    - name: Set NetworkCard facts
+      set_fact:
+        NetworkCard: "{{ nic_raw.stdout | trim | default('') }}"
+ 
+    ###########################################################################
+    # HBA CARD COUNT
+    ###########################################################################
+    - name: Get HBACard count
+      shell: |
+        lspci | grep -iE 'fibre channel|hba' | wc -l
+      register: hba_raw
+      changed_when: false
+      failed_when: false
+ 
+    - name: Set HBACard facts
+      set_fact:
+        HBACard: "{{ hba_raw.stdout | trim | default('') }}"
+ 
+    ###########################################################################
+    # BUILD CMDB RECORD
+    ###########################################################################
+    - name: Build CMDB record
+      set_fact:
+        cmdb_record:
+ 
+          #####################################################################
+          # CORE
+          #####################################################################
+          HostName: "{{ HostName }}"
+          ServerModel: "{{ ServerModel }}"
+          ServerRole: "{{ ServerRole }}"
+ 
+          #####################################################################
+          # SERIALS
+          #####################################################################
+          ComputeSerialNumber: "{{ ComputeSerialNumber }}"
+          PhysicalSerialNumber: "{{ PhysicalSerialNumber }}"
+ 
+          #####################################################################
+          # BIOS / FIRMWARE
+          #####################################################################
+          BIOSVersion: "{{ BIOSVersion }}"
+          FWVersion: "{{ FWVersion }}"
+ 
+          #####################################################################
+          # MANAGEMENT
+          #####################################################################
+          ILOIP: "{{ ILOIP }}"
+ 
+          #####################################################################
+          # OS
+          #####################################################################
+          OSType: "{{ OSType }}"
+          OSVersion: "{{ OSVersion }}"
+ 
+          #####################################################################
+          # NETWORK
+          #####################################################################
+          NMNETIP: "{{ NMNETIP }}"
+          CORENETIP: "{{ CORENETIP }}"
+          InternalIP: "{{ InternalIP }}"
+ 
+          #####################################################################
+          # CPU / MEMORY
+          #####################################################################
+          CPU: "{{ CPU }}"
+          Memory: "{{ Memory }}"
+ 
+          #####################################################################
+          # STORAGE
+          #####################################################################
+          SlotsAvailable: "{{ SlotsAvailable }}"
+          SlotsUsed: "{{ SlotsUsed }}"
+ 
+          StorageSATA: "{{ StorageSATA }}"
+          StorageSAS: "{{ StorageSAS }}"
+ 
+          #####################################################################
+          # CARD COUNTS
+          #####################################################################
+          NetworkCard: "{{ NetworkCard }}"
+          HBACard: "{{ HBACard }}"
+ 
+###############################################################################
+# PLAY 3: WRITE JSON FILES
+###############################################################################
+- name: Write CMDB JSON files
+  hosts: localhost
+  gather_facts: false
+ 
+  vars:
+    output_dir: "{{ playbook_dir }}/../raw/{{ cmdb_exec_id }}"
+ 
+  tasks:
+ 
+    - name: Write CMDB JSON per node
+      copy:
+        dest: "{{ output_dir }}/{{ item }}.json"
+        content: "{{ hostvars[item].cmdb_record | to_nice_json }}"
+      loop: "{{ groups['all'] }}"

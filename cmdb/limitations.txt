@@ -1,0 +1,308 @@
+# Current Limitations and Assumptions
+
+The current version of the CMDB Automation Framework has the following limitations and operational assumptions.
+
+---
+
+## 1. iLO / iDRAC IP Collection
+
+### Current Status
+
+The framework attempts to collect iLO/iDRAC management IP information.
+
+However, in many environments the field may remain blank.
+
+Example:
+
+```text
+ILOIP =
+```
+
+### Reason
+
+The operating system typically does not have direct visibility of the management controller network configuration.
+
+Collection requires one of the following:
+
+#### Option 1
+
+IPMI utilities installed and accessible.
+
+Example:
+
+```bash
+ipmitool lan print
+```
+
+#### Option 2
+
+Vendor-specific management tools.
+
+Examples:
+
+```text
+HPE iLO utilities
+Dell RACADM
+```
+
+#### Option 3
+
+Redfish API access.
+
+#### Option 4
+
+OneView integration.
+
+### Current Limitation
+
+If none of the above tools are installed or accessible, the framework cannot determine the iLO/iDRAC IP address.
+
+---
+
+## 2. Interface-to-IP Mapping
+
+### Current Status
+
+Different environments use different interface naming conventions.
+
+Examples:
+
+```text
+data_oam
+data_trf
+ccd_int
+bond0
+bond1
+ens192
+eno1
+eth0
+```
+
+The operating system does not inherently know which interface represents:
+
+```text
+InternalIP
+NMNETIP
+CORENETIP
+```
+
+### Current Approach
+
+The wrapper performs interface discovery and requests user mapping.
+
+Example:
+
+```text
+InternalIP -> ccd_int
+NMNETIP    -> data_oam
+CORENETIP  -> data_trf
+```
+
+### Current Limitation
+
+Interface roles cannot be determined automatically without environment-specific naming standards.
+
+User validation is required.
+
+---
+
+## 3. Hostname-Based Node Classification
+
+### Current Status
+
+Node roles are determined using hostname patterns.
+
+Examples:
+
+```text
+mn -> Master
+wn -> Worker
+sn -> Storage
+st -> Storage
+```
+
+### Current Limitation
+
+If hostname standards are not followed, node classification may not be accurate.
+
+---
+
+## 4. Physical Serial Numbers
+
+### Current Status
+
+The framework collects:
+
+```text
+ComputeSerialNumber
+PhysicalSerialNumber
+```
+
+using:
+
+```bash
+dmidecode
+```
+
+### Current Limitation
+
+Some platforms expose only a single serial number.
+
+Examples:
+
+* HPE Synergy
+* Blade environments
+* Virtualized systems
+
+As a result:
+
+```text
+PhysicalSerialNumber
+```
+
+may be blank or duplicated.
+
+---
+
+## 5. Firmware Version Collection
+
+### Current Status
+
+The framework attempts to collect firmware information using operating system accessible sources.
+
+### Current Limitation
+
+Many server firmware components are only visible through:
+
+* iLO
+* OneView
+* iDRAC
+* Vendor management tools
+
+Therefore:
+
+```text
+FWVersion
+```
+
+may remain blank.
+
+---
+
+## 6. Hardware Slot Information
+
+### Current Status
+
+The framework collects:
+
+```text
+SlotsAvailable
+SlotsUsed
+```
+
+where possible.
+
+### Current Limitation
+
+Linux does not consistently expose chassis slot information across all hardware vendors.
+
+Results may vary depending on:
+
+* Vendor
+* BIOS implementation
+* Operating system
+
+---
+
+## 7. Vendor-Specific Hardware Information
+
+### Current Status
+
+The framework relies on standard Linux utilities:
+
+```bash
+dmidecode
+lscpu
+lsblk
+lspci
+```
+
+### Current Limitation
+
+Advanced vendor-specific details may not be available without additional tools.
+
+Examples:
+
+```text
+HPE OneView
+HPE SSA
+Dell OMSA
+Cisco UCS Tools
+```
+
+---
+
+## 8. Network Role Identification
+
+### Current Status
+
+The framework collects actual IP addresses assigned to interfaces.
+
+### Current Limitation
+
+The framework cannot automatically determine business meaning such as:
+
+```text
+Storage Network
+Backup Network
+Replication Network
+Management Network
+Customer Network
+```
+
+unless explicit mapping is provided.
+
+---
+
+## 9. CMDB Data Accuracy Dependency
+
+### Current Status
+
+The framework reports information exposed by the operating system.
+
+### Current Limitation
+
+Incorrect BIOS configuration, firmware reporting issues, vendor implementation differences, or incomplete operating system visibility may result in missing or inaccurate values.
+
+---
+
+## 10. Environment Suitability
+
+### Best Suited For
+
+```text
+CNIS
+ECCD
+EDA
+OpenShift Clusters
+Kubernetes Worker Nodes
+HPE Synergy Environments
+PowerFlex Environments
+```
+
+### Less Suitable For
+
+```text
+Standalone Windows Servers
+Mixed Vendor Data Centers
+Cloud-only Environments
+Non-standard Hostname Conventions
+```
+
+without additional customization.
+
+---
+
+# Summary
+
+The framework successfully automates the collection of operating system visible infrastructure information. Certain fields such as iLO IP addresses, firmware details, interface roles, and vendor-specific hardware metadata depend on additional management tools, APIs, or environment-specific standards and therefore may require manual mapping or future enhancements.

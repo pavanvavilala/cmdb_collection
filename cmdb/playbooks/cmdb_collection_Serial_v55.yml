@@ -1,0 +1,204 @@
+---
+###############################################################################
+# CMDB COLLECTION PLAYBOOK – FINAL VERSION
+#
+# DESIGN PRINCIPLES
+# -----------------
+# 1. Execution context initialized ONLY on localhost
+# 2. All per-node data collected on remote hosts
+# 3. CMDB JSON files written ONCE from localhost using hostvars
+# 4. One execution = one timestamped CMDB folder
+#
+# EXECUTION
+# ---------
+# ansible-playbook -b -i inventory/slist playbooks/cmdb_collection_Serial_FINAL.yml
+###############################################################################
+
+###############################################################################
+# PLAY 1: INITIALIZE CMDB EXECUTION CONTEXT (LOCALHOST ONLY)
+###############################################################################
+- name: Initialize CMDB execution context
+  hosts: localhost
+  gather_facts: false
+
+  tasks:
+    - name: Generate CMDB execution ID
+      set_fact:
+        cmdb_exec_id: "{{ lookup('pipe', 'date +%F_%H-%M-%S') }}"
+
+    - name: Ensure CMDB raw base directory exists
+      file:
+        path: "{{ playbook_dir }}/../raw"
+        state: directory
+        mode: "0755"
+
+    - name: Ensure execution-specific CMDB directory exists
+      file:
+        path: "{{ playbook_dir }}/../raw/{{ cmdb_exec_id }}"
+        state: directory
+        mode: "0755"
+
+###############################################################################
+# PLAY 2: COLLECT CMDB DATA FROM ALL NODES
+###############################################################################
+- name: Collect CMDB data from nodes
+  hosts: all
+  gather_facts: yes
+
+  vars:
+    nmnet_iface: "ccd_oam"
+    corenet_iface: "data_trf"
+    output_dir: "{{ playbook_dir }}/../raw/{{ hostvars['localhost'].cmdb_exec_id }}"
+
+  tasks:
+
+    ###########################################################################
+    # BASIC NODE DETAILS
+    ###########################################################################
+    - name: Set HostName (OS hostname)
+      set_fact:
+        HostName: "{{ ansible_facts.hostname }}"
+
+    - name: Determine Server Role from hostname
+      set_fact:
+        ServerRole: >-
+          {% if 'mn' in HostName %}
+          master
+          {% elif 'wn' in HostName %}
+          worker
+          {% else %}
+          unknown
+          {% endif %}
+
+    - name: Set OS and Internal IP details
+      set_fact:
+        OSType: "{{ ansible_facts.distribution }}"
+        OSVersion: "{{ ansible_facts.distribution_version }}"
+        InternalIP: "{{ ansible_facts.default_ipv4.address | default('N/A') }}"
+
+    ###########################################################################
+    # HARDWARE DETAILS
+    ###########################################################################
+    - name: Get Server Model
+      command: dmidecode -s system-product-name
+      register: server_model_raw
+      changed_when: false
+      failed_when: false
+
+    - name: Get Compute Serial Number (logical)
+      command: dmidecode -s system-serial-number
+      register: compute_serial_raw
+      changed_when: false
+      failed_when: false
+
+    - name: Get Physical Serial Number (chassis)
+      command: dmidecode -s chassis-serial-number
+      register: physical_serial_raw
+      changed_when: false
+      failed_when: false
+
+    - name: Set hardware facts
+      set_fact:
+        ServerModel: "{{ server_model_raw.stdout | trim | default('N/A') }}"
+        ComputeSerialNumber: "{{ compute_serial_raw.stdout | trim | default('N/A') }}"
+        PhysicalSerialNumber: "{{ physical_serial_raw.stdout | trim | default('N/A') }}"
+
+    ###########################################################################
+    # BIOS & FIRMWARE (REVISION-BASED – FINAL LOGIC)
+    ###########################################################################
+    - name: Extract BIOS Revision
+      shell: |
+        dmidecode --type bios 2>/dev/null \
+        | awk -F': ' '/^[[:space:]]*BIOS Revision:/ {print $2; exit}'
+      register: bios_raw
+      changed_when: false
+      failed_when: false
+
+    - name: Extract Firmware Revision
+      shell: |
+        dmidecode --type bios 2>/dev/null \
+        | awk -F': ' '/^[[:space:]]*Firmware Revision:/ {print $2; exit}'
+      register: fw_raw
+      changed_when: false
+      failed_when: false
+
+    - name: Set BIOS & Firmware facts
+      set_fact:
+        BIOSVersion: "{{ bios_raw.stdout | trim | default('N/A') }}"
+        FWVersion: "{{ fw_raw.stdout | trim | default('N/A') }}"
+
+    ###########################################################################
+    # NETWORK DETAILS
+    ###########################################################################
+    - name: Get NMNET IPs
+      shell: |
+        ip -o -4 addr show dev "{{ nmnet_iface }}" 2>/dev/null \
+        | awk '{print $4}' | cut -d/ -f1
+      register: nmnet_raw
+      changed_when: false
+      failed_when: false
+
+    - name: Get CORENET IPs
+      shell: |
+        ip -o -4 addr show dev "{{ corenet_iface }}" 2>/dev/null \
+        | awk '{print $4}' | cut -d/ -f1
+      register: corenet_raw
+      changed_when: false
+      failed_when: false
+
+    - name: Set network facts
+      set_fact:
+        NMNETIP: "{{ nmnet_raw.stdout_lines | default([]) }}"
+        CORENETIP: "{{ corenet_raw.stdout_lines | default([]) }}"
+
+    ###########################################################################
+    # ILO DETAILS (BEST EFFORT)
+    ###########################################################################
+    - name: Get ILO IP
+      shell: |
+        ipmitool lan print 1 2>/dev/null \
+        | awk -F': ' '/IP Address[ ]*:/{print $2; exit}'
+      register: ilo_raw
+      changed_when: false
+      failed_when: false
+
+    - name: Set ILO IP
+      set_fact:
+        ILOIP: "{{ ilo_raw.stdout | trim | default('N/A') }}"
+
+    ###########################################################################
+    # BUILD CMDB RECORD
+    ###########################################################################
+    - name: Build CMDB record
+      set_fact:
+        cmdb_record:
+          HostName: "{{ HostName }}"
+          ServerModel: "{{ ServerModel }}"
+          ServerRole: "{{ ServerRole }}"
+          ComputeSerialNumber: "{{ ComputeSerialNumber }}"
+          PhysicalSerialNumber: "{{ PhysicalSerialNumber }}"
+          BIOSVersion: "{{ BIOSVersion }}"
+          FWVersion: "{{ FWVersion }}"
+          ILOIP: "{{ ILOIP }}"
+          OSType: "{{ OSType }}"
+          OSVersion: "{{ OSVersion }}"
+          NMNETIP: "{{ NMNETIP }}"
+          CORENETIP: "{{ CORENETIP }}"
+          InternalIP: "{{ InternalIP }}"
+
+###############################################################################
+# PLAY 3: WRITE CMDB JSON FILES (LOCALHOST, RUN ONCE)
+###############################################################################
+- name: Write CMDB JSON files
+  hosts: localhost
+  gather_facts: false
+
+  vars:
+    output_dir: "{{ playbook_dir }}/../raw/{{ cmdb_exec_id }}"
+
+  tasks:
+    - name: Write CMDB JSON per node
+      copy:
+        dest: "{{ output_dir }}/{{ item }}.json"
+        content: "{{ hostvars[item].cmdb_record | to_nice_json }}"
+      loop: "{{ groups['all'] }}"
